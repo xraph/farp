@@ -1369,8 +1369,14 @@ type RouteDescriptor struct {
 	// Operation identifier (matches OpenAPI operationId, gRPC method name, etc.)
 	OperationID string `json:"operation_id,omitempty"`
 
-	// Per-route timeout override
+	// Per-route timeout override, as a Go duration string (e.g. "30s", "2h").
+	// Empty means the gateway's default request timeout.
 	Timeout string `json:"timeout,omitempty"`
+
+	// MaxBodySize is the maximum request body in bytes for this route;
+	// 0 = gateway default. Lets upload routes accept bodies far larger than
+	// the gateway-wide limit without raising it for every route.
+	MaxBodySize int64 `json:"max_body_size,omitempty"`
 
 	// Per-route rate limit (overrides service-level)
 	RateLimit *RateLimitConfig `json:"rate_limit,omitempty"`

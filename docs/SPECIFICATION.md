@@ -5157,9 +5157,47 @@ The `Checksum` field hashes schema content, but schema changes (e.g., descriptio
 func CalculateRoutesChecksum(manifest *SchemaManifest) (string, error) {
     // Hash covers: routing config + sorted route table entries + endpoints
     // Changes to schema descriptions or models do NOT change routes checksum
-    // Changes to paths, methods, or mount strategy DO change routes checksum
+    // Changes to paths, methods, per-route limits or mount strategy DO change it
 }
 ```
+
+**Canonical form (v1.3.2)**: the checksum is the lowercase hex SHA-256 of this compact JSON object (no whitespace, no trailing newline, `<`, `>` and `&` written literally rather than `\u`-escaped), with keys in exactly this order:
+
+```json
+{
+  "strategy": "service",
+  "base_path": "",
+  "subdomain": "",
+  "rewrite": [{"pattern": "...", "replacement": "..."}],
+  "strip_prefix": false,
+  "routes": [
+    {"path": "/upload", "methods": ["POST"], "protocol": "rest", "timeout": "2h", "max_body_size": 5368709120}
+  ],
+  "health": "/health",
+  "graphql": "",
+  "openapi": "",
+  "asyncapi": ""
+}
+```
+
+| Field | Rule |
+|-------|------|
+| `strategy`, `base_path`, `subdomain`, `health`, `graphql`, `openapi`, `asyncapi` | Always present; `""` when unset |
+| `rewrite` | Always present; `[]` when there are no rewrite rules (never `null`) |
+| `strip_prefix` | Always present |
+| `routes[].path`, `routes[].protocol` | Always present |
+| `routes[].methods` | Sorted ascending; omitted when empty |
+| `routes[].timeout` | Omitted when empty |
+| `routes[].max_body_size` | Omitted when `0` |
+| `routes` order | Ascending by `path`, then `protocol`, then the comma-joined sorted `methods`, then `timeout`, then `max_body_size` |
+
+Only the routing fields above go into the hash; `rate_limit`, `cors`, `middleware`, `cache`, `metadata`, `public` and `deprecated` do not.
+
+Per-route limits are hashed so that a gateway skipping remounts on an unchanged `routes_checksum` still applies a changed limit.
+
+Before v1.3.2 the implementations disagreed on a few details, so the same manifest could hash differently in Go than in Rust or TypeScript. v1.3.2 pins the form above. Compared to v1.3.1, the Go checksum changes for a manifest with no rewrite rules (it hashed `null`), for routes sharing a path and protocol (tie order), and for rewrite rules containing `<`, `>` or `&`. The Rust checksum changes for routes without methods (it hashed `[]`), and the TypeScript checksum for routes with an empty `methods` array. Either way a service's checksum changes at most once when it upgrades, which costs one route remount on the gateway.
+
+The Go, Rust and TypeScript implementations are tested against the shared vectors in `testdata/routes_checksum_vectors.json`. Any other implementation SHOULD be tested against them too.
 
 **Gateway Route Change Detection**:
 
@@ -5196,7 +5234,34 @@ Services MAY include a pre-computed `RouteTable` in their manifest. This gives g
 }
 ```
 
-Each `RouteDescriptor` supports per-route overrides for timeout, rate limiting, CORS, middleware, and caching.
+Each `RouteDescriptor` supports per-route overrides for timeout, request body size, rate limiting, CORS, middleware, and caching.
+
+#### 12.4.1 Per-Route Request Limits (v1.3.2)
+
+Some routes need limits far from the gateway's defaults: a file upload may accept a 5 GiB body and run for an hour, while every other route keeps a 10 MiB body limit and a 30 second timeout. Services declare those limits on the route instead of raising the gateway-wide defaults.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `timeout` | string | Request timeout for this route as a Go duration string (`"30s"`, `"2h"`). Omitted or `""` = gateway default |
+| `max_body_size` | integer | Maximum request body in bytes for this route. Omitted or `0` = gateway default. Negative values are invalid |
+
+```json
+{
+  "route_table": [
+    {"path": "/api/v1/blobs/files", "methods": ["POST"], "protocol": "rest",
+     "timeout": "2h", "max_body_size": 5368709120},
+    {"path": "/api/v1/blobs/files", "methods": ["GET"], "protocol": "rest"}
+  ]
+}
+```
+
+Rules:
+
+- A route limit replaces the gateway default for that route only, and MAY be larger or smaller than the default.
+- Gateways that support per-route limits SHOULD apply them to requests matching the route. A gateway MAY cap them with its own ceiling; it SHOULD log when it does.
+- Gateways and decoders that predate these fields MUST ignore them (standard JSON behaviour), so services can send them to any 1.x gateway.
+- `max_body_size` is a signed 64-bit integer on the wire, matching the Go type. Manifest validation rejects negative values.
+- Both fields are part of the routes checksum (§12.3).
 
 ### 12.5 Atomic Route Swap (v1.1.0)
 
@@ -5488,6 +5553,8 @@ func (g *Gateway) isCompatible(manifest *SchemaManifest) bool {
     return gatewayVersion.Minor >= manifestVersion.Minor
 }
 ```
+
+Because gateways reject manifests with a newer minor version, adding an optional field in a minor release stops every gateway still on the previous minor from accepting manifests built with the new release. Optional fields that older decoders can safely ignore, such as `max_body_size` (§12.4.1), are therefore added in patch releases.
 
 ### 15.3 Deprecation Policy
 

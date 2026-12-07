@@ -736,7 +736,10 @@ export interface RouteDescriptor {
   methods?: string[];
   protocol: string;
   operation_id?: string;
+  /** Per-route timeout as a Go duration string (e.g. "30s"); unset = gateway default. */
   timeout?: string;
+  /** Maximum request body in bytes for this route; 0 or unset = gateway default. */
+  max_body_size?: number;
   rate_limit?: RateLimitConfig;
   cors?: CORSConfig;
   middleware?: MiddlewareDeclaration[];

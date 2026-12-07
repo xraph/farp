@@ -784,7 +784,7 @@ pub struct SchemaLocation {
 }
 
 /// Describes a single route that the service exposes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RouteDescriptor {
     /// Path pattern (e.g., "/users/{id}")
     pub path: String,
@@ -796,9 +796,16 @@ pub struct RouteDescriptor {
     /// Operation identifier
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
-    /// Per-route timeout override
+    /// Per-route timeout override, as a Go duration string (e.g. "30s", "2h").
+    /// `None` means the gateway's default request timeout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
+    /// Maximum request body in bytes for this route; 0 = gateway default.
+    ///
+    /// Signed to match the Go wire type, so a manifest a Go service produces
+    /// always deserializes. `SchemaManifest::validate` rejects negatives.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub max_body_size: i64,
     /// Per-route rate limit
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<RateLimitConfig>,
@@ -820,6 +827,12 @@ pub struct RouteDescriptor {
     /// Whether this route is deprecated
     #[serde(default)]
     pub deprecated: bool,
+}
+
+// serde's skip_serializing_if takes a path to a fn(&T) -> bool.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
 }
 
 /// Schema endpoints for introspection
