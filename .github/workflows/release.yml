@@ -187,22 +187,54 @@ jobs:
       - name: Check if crates.io token is available
         id: check_token
         if: steps.check_cargo.outputs.exists == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
-          if [ -n "${{ secrets.CARGO_REGISTRY_TOKEN }}" ]; then
-            echo "available=true" >> $GITHUB_OUTPUT
+          if [ -n "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
           else
-            echo "available=false" >> $GITHUB_OUTPUT
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=crates.io publish skipped::CARGO_REGISTRY_TOKEN is not set, so farp v${{ steps.get_tag.outputs.version }} was not published to crates.io"
           fi
 
-      - name: Publish to crates.io
+      # A re-run, or a run where semantic-release cut no new version, sees a
+      # version that is already on crates.io. cargo publish would reject it, so
+      # skip instead of turning the job red for something that already worked.
+      - name: Check if version is already on crates.io
+        id: check_published
         if: steps.check_cargo.outputs.exists == 'true' && steps.check_token.outputs.available == 'true'
+        env:
+          VERSION: ${{ steps.get_tag.outputs.version }}
+        run: |
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' \
+            -A 'farp-release-workflow (https://github.com/xraph/farp)' \
+            "https://crates.io/api/v1/crates/farp/${VERSION}")
+          case "$STATUS" in
+            200)
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              echo "::notice title=crates.io publish skipped::farp v${VERSION} is already on crates.io"
+              ;;
+            404)
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              # Unknown state: try to publish anyway. If the version does exist,
+              # cargo publish fails and says so, which is better than guessing.
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              echo "::warning::crates.io lookup for farp v${VERSION} returned HTTP ${STATUS}; attempting publish anyway"
+              ;;
+          esac
+
+      # No continue-on-error: a rejected publish (bad token, ownership, version
+      # clash) must fail the release. v1.3.2 got a 403 here and the run stayed green.
+      - name: Publish to crates.io
+        if: steps.check_cargo.outputs.exists == 'true' && steps.check_token.outputs.available == 'true' && steps.check_published.outputs.published == 'false'
         working-directory: farp-rust
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           echo "Publishing farp v${{ steps.get_tag.outputs.version }} to crates.io..."
-          cargo publish --token ${{ secrets.CARGO_REGISTRY_TOKEN }} --allow-dirty
-        continue-on-error: true
+          cargo publish --allow-dirty
 
       - name: Upload Rust library artifacts
         if: steps.check_cargo.outputs.exists == 'true'
