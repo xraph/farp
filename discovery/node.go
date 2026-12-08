@@ -80,6 +80,8 @@ func NewServiceNode(config ServiceNodeConfig) (*ServiceNode, error) {
 		manifest.Hints = config.Hints
 	}
 
+	manifest.RouteTable = config.routeTable()
+
 	manifest.Instance = &farp.InstanceMetadata{
 		Address:   config.Address,
 		Status:    farp.InstanceStatusStarting,
@@ -227,6 +229,24 @@ func (n *ServiceNode) UpdateSchema(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// routeTable returns the descriptors to publish as the manifest's route_table.
+// Callers that only set Routes to a []farp.RouteDescriptor (forge up to
+// v1.15.0 does) get it published too; before this the manifest went out with
+// no route table and gateways fell back to their defaults for every route.
+func (c *ServiceNodeConfig) routeTable() []farp.RouteDescriptor {
+	routes := c.RouteTable
+	if routes == nil {
+		routes, _ = c.Routes.([]farp.RouteDescriptor)
+	}
+
+	if len(routes) == 0 {
+		return nil
+	}
+
+	// Copy so later changes to the caller's slice can't race the handler.
+	return append([]farp.RouteDescriptor(nil), routes...)
 }
 
 // serviceApp wraps ServiceNodeConfig to implement farp.Application.

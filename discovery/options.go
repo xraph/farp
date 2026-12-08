@@ -58,6 +58,12 @@ type ServiceNodeConfig struct {
 	// If nil, the provider's Generate() may fail or produce empty paths.
 	Routes any
 
+	// RouteTable is published as the manifest's route_table, which is how a
+	// gateway learns each route's path, methods and per-route limits
+	// (timeout, max_body_size, rate_limit, cors). When nil and Routes holds a
+	// []farp.RouteDescriptor, Routes is published instead.
+	RouteTable []farp.RouteDescriptor
+
 	// Service hints (flows into manifest)
 	Hints *farp.ServiceHints
 
