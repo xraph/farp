@@ -46,6 +46,7 @@ docs/.generated/
 # Exclude all markdown except specific ones
 *.md
 !README.md
+!CLAUDE.md
 !CONTRIBUTING.md
 !SECURITY.md
 !CHANGELOG.md
