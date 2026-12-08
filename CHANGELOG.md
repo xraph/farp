@@ -5,6 +5,13 @@ All notable changes to FARP will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2](https://github.com/xraph/farp/compare/v1.3.1...v1.3.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **types:** let routes declare their own max request body size ([#36](https://github.com/xraph/farp/issues/36)) ([cbfbecf](https://github.com/xraph/farp/commit/cbfbecfde792602311514c63c7838636769af436))
+
 ## [1.3.1](https://github.com/xraph/farp/compare/v1.3.0...v1.3.1) (2026-08-01)
 
 
