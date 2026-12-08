@@ -114,6 +114,15 @@ impl SchemaManifest {
             })?;
         }
 
+        for (i, route) in self.route_table.iter().enumerate() {
+            if route.max_body_size < 0 {
+                return Err(Error::validation(
+                    format!("route_table[{i}].max_body_size"),
+                    "max body size must not be negative",
+                ));
+            }
+        }
+
         // Verify checksum if present
         if !self.checksum.is_empty() {
             let expected = calculate_manifest_checksum(self)?;
@@ -395,11 +404,23 @@ pub fn diff_manifests(old: &SchemaManifest, new: &SchemaManifest) -> ManifestDif
 /// Calculates a SHA256 hash of the route-affecting fields in a manifest.
 /// This hash is used by gateways to detect whether route remounting is needed.
 pub fn calculate_routes_checksum(manifest: &SchemaManifest) -> Result<String> {
+    // Field order and skip rules are part of the hash: they must produce the
+    // same bytes as the Go and TypeScript implementations (spec §12.3).
     #[derive(serde::Serialize)]
     struct RouteEntry {
         path: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
         methods: Vec<String>,
         protocol: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timeout: Option<String>,
+        #[serde(skip_serializing_if = "is_zero")]
+        max_body_size: i64,
+    }
+
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_zero(v: &i64) -> bool {
+        *v == 0
     }
 
     #[derive(serde::Serialize)]
@@ -426,14 +447,27 @@ pub fn calculate_routes_checksum(manifest: &SchemaManifest) -> Result<String> {
                 path: r.path.clone(),
                 methods,
                 protocol: r.protocol.clone(),
+                // Go omits an empty timeout string, so hash Some("") as unset.
+                timeout: r.timeout.clone().filter(|t| !t.is_empty()),
+                max_body_size: r.max_body_size,
             }
         })
         .collect();
 
+    // Order on every hashed field so routes sharing a path (one descriptor
+    // per method) hash in the same order in every implementation.
     sorted_routes.sort_by(|a, b| {
         a.path
             .cmp(&b.path)
             .then_with(|| a.protocol.cmp(&b.protocol))
+            .then_with(|| a.methods.join(",").cmp(&b.methods.join(",")))
+            .then_with(|| {
+                a.timeout
+                    .as_deref()
+                    .unwrap_or_default()
+                    .cmp(b.timeout.as_deref().unwrap_or_default())
+            })
+            .then_with(|| a.max_body_size.cmp(&b.max_body_size))
     });
 
     let canonical = RouteCanonical {

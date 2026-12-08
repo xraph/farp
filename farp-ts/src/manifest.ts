@@ -254,6 +254,17 @@ export async function validateManifest(manifest: SchemaManifest): Promise<void> 
     }
   }
 
+  const routeTable = manifest.route_table ?? [];
+  for (let i = 0; i < routeTable.length; i++) {
+    const maxBodySize = routeTable[i].max_body_size;
+    if (maxBodySize !== undefined && (!Number.isInteger(maxBodySize) || maxBodySize < 0)) {
+      throw new ValidationError(
+        `route_table[${i}].max_body_size`,
+        'max body size must be a non-negative integer',
+      );
+    }
+  }
+
   // Verify checksum if present
   if (manifest.checksum) {
     const expectedChecksum = await calculateManifestChecksum(manifest);

@@ -52,6 +52,12 @@ node, _ := discovery.NewServiceNode(discovery.ServiceNodeConfig{
     Address:        "10.0.0.5:8080",
     Discovery:      disc,          // register in Consul
     MountStrategy:  farp.MountStrategyService,
+    // Published as the manifest's route_table. Gateways read per-route
+    // limits (timeout, max_body_size, rate_limit, cors) from it.
+    RouteTable: []farp.RouteDescriptor{
+        {Path: "/files", Methods: []string{"POST"}, Protocol: "rest",
+            Timeout: "2h", MaxBodySize: 5 << 30},
+    },
 })
 
 // Start: registers, generates schemas, starts health loop

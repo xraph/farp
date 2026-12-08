@@ -1,6 +1,7 @@
 package farp
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -99,6 +100,15 @@ func (m *SchemaManifest) Validate() error {
 		err := ValidateSchemaDescriptor(&schema)
 		if err != nil {
 			return fmt.Errorf("invalid schema at index %d: %w", i, err)
+		}
+	}
+
+	for i := range m.RouteTable {
+		if m.RouteTable[i].MaxBodySize < 0 {
+			return &ValidationError{
+				Field:   fmt.Sprintf("route_table[%d].max_body_size", i),
+				Message: "max body size must not be negative",
+			}
 		}
 	}
 
@@ -336,57 +346,66 @@ func (m *SchemaManifest) UpdateRoutesChecksum() error {
 
 // CalculateRoutesChecksum calculates a SHA256 hash of the route-affecting fields:
 // routing config (strategy, base_path, subdomain, rewrite, strip_prefix) and
-// sorted route table entries (path + methods + protocol).
+// sorted route table entries (path + methods + protocol + per-route limits).
 // This hash is used by gateways to detect whether route remounting is needed.
+//
+// Per-route limits (timeout, max_body_size) are part of the hash so a gateway
+// that skips remounting on an unchanged checksum still picks up a new limit.
+// They are left out of an entry when unset.
+//
+// The canonical form is specified in SPECIFICATION.md §12.3 and must stay
+// byte-identical to the Rust and TypeScript implementations.
 func CalculateRoutesChecksum(manifest *SchemaManifest) (string, error) {
 	// Build canonical representation of route-affecting fields
-	type routeEntry struct {
-		Path     string   `json:"path"`
-		Methods  []string `json:"methods,omitempty"`
-		Protocol string   `json:"protocol"`
-	}
-
 	type routeCanonical struct {
-		Strategy    string        `json:"strategy"`
-		BasePath    string        `json:"base_path"`
-		Subdomain   string        `json:"subdomain"`
-		Rewrite     []PathRewrite `json:"rewrite"`
-		StripPrefix bool          `json:"strip_prefix"`
-		Routes      []routeEntry  `json:"routes"`
-		Health      string        `json:"health"`
-		GraphQL     string        `json:"graphql"`
-		OpenAPI     string        `json:"openapi"`
-		AsyncAPI    string        `json:"asyncapi"`
+		Strategy    string               `json:"strategy"`
+		BasePath    string               `json:"base_path"`
+		Subdomain   string               `json:"subdomain"`
+		Rewrite     []PathRewrite        `json:"rewrite"`
+		StripPrefix bool                 `json:"strip_prefix"`
+		Routes      []routeChecksumEntry `json:"routes"`
+		Health      string               `json:"health"`
+		GraphQL     string               `json:"graphql"`
+		OpenAPI     string               `json:"openapi"`
+		AsyncAPI    string               `json:"asyncapi"`
 	}
 
 	// Sort route table entries for deterministic hashing
-	sortedRoutes := make([]routeEntry, len(manifest.RouteTable))
+	sortedRoutes := make([]routeChecksumEntry, len(manifest.RouteTable))
 	for i, r := range manifest.RouteTable {
 		// Sort methods within each route for determinism
 		methods := make([]string, len(r.Methods))
 		copy(methods, r.Methods)
 		sort.Strings(methods)
 
-		sortedRoutes[i] = routeEntry{
-			Path:     r.Path,
-			Methods:  methods,
-			Protocol: r.Protocol,
+		sortedRoutes[i] = routeChecksumEntry{
+			Path:        r.Path,
+			Methods:     methods,
+			Protocol:    r.Protocol,
+			Timeout:     r.Timeout,
+			MaxBodySize: r.MaxBodySize,
 		}
 	}
 
+	// Order on every hashed field, not just path and protocol. Services that
+	// emit one descriptor per method share a path, and an unstable sort would
+	// otherwise hash those ties in an order other implementations can't match.
 	sort.Slice(sortedRoutes, func(i, j int) bool {
-		if sortedRoutes[i].Path != sortedRoutes[j].Path {
-			return sortedRoutes[i].Path < sortedRoutes[j].Path
-		}
-
-		return sortedRoutes[i].Protocol < sortedRoutes[j].Protocol
+		return sortedRoutes[i].compare(sortedRoutes[j]) < 0
 	})
+
+	// Hash an absent rewrite list as [] rather than null, matching the Rust
+	// and TypeScript implementations.
+	rewrite := manifest.Routing.Rewrite
+	if rewrite == nil {
+		rewrite = []PathRewrite{}
+	}
 
 	canonical := routeCanonical{
 		Strategy:    string(manifest.Routing.Strategy),
 		BasePath:    manifest.Routing.BasePath,
 		Subdomain:   manifest.Routing.Subdomain,
-		Rewrite:     manifest.Routing.Rewrite,
+		Rewrite:     rewrite,
 		StripPrefix: manifest.Routing.StripPrefix,
 		Routes:      sortedRoutes,
 		Health:      manifest.Endpoints.Health,
@@ -395,14 +414,62 @@ func CalculateRoutesChecksum(manifest *SchemaManifest) (string, error) {
 		AsyncAPI:    manifest.Endpoints.AsyncAPI,
 	}
 
-	data, err := json.Marshal(canonical)
+	// json.Marshal escapes <, > and & (common in rewrite regexes such as
+	// (?P<id>...)); serde_json and JSON.stringify don't, so turn it off.
+	var buf bytes.Buffer
+
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+
+	err := enc.Encode(canonical)
 	if err != nil {
 		return "", fmt.Errorf("failed to serialize route canonical form: %w", err)
 	}
 
+	// Encode appends a newline the other implementations don't write.
+	data := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	hash := sha256.Sum256(data)
 
 	return hex.EncodeToString(hash[:]), nil
+}
+
+// routeChecksumEntry is one route table entry in the routes checksum's
+// canonical form. Field order and omitempty tags are part of the hash.
+type routeChecksumEntry struct {
+	Path        string   `json:"path"`
+	Methods     []string `json:"methods,omitempty"`
+	Protocol    string   `json:"protocol"`
+	Timeout     string   `json:"timeout,omitempty"`
+	MaxBodySize int64    `json:"max_body_size,omitempty"`
+}
+
+// compare orders entries by path, protocol, comma-joined methods, timeout
+// and max body size, in that order.
+func (e routeChecksumEntry) compare(o routeChecksumEntry) int {
+	if c := strings.Compare(e.Path, o.Path); c != 0 {
+		return c
+	}
+
+	if c := strings.Compare(e.Protocol, o.Protocol); c != 0 {
+		return c
+	}
+
+	if c := strings.Compare(strings.Join(e.Methods, ","), strings.Join(o.Methods, ",")); c != 0 {
+		return c
+	}
+
+	if c := strings.Compare(e.Timeout, o.Timeout); c != 0 {
+		return c
+	}
+
+	switch {
+	case e.MaxBodySize < o.MaxBodySize:
+		return -1
+	case e.MaxBodySize > o.MaxBodySize:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // ManifestDiff represents the difference between two manifests.

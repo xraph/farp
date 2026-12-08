@@ -46,14 +46,19 @@ export async function calculateManifestChecksum(manifest: SchemaManifest): Promi
 /**
  * Calculates a SHA256 hash of the route-affecting fields.
  * Covers: routing config (strategy, base_path, subdomain, rewrite, strip_prefix)
- * and sorted route table entries (path + methods + protocol).
+ * and sorted route table entries (path + methods + protocol + per-route limits).
  * This hash is used by gateways to detect whether route remounting is needed.
+ *
+ * The canonical form (spec §12.3) must stay byte-identical to the Go and Rust
+ * implementations: key order and which keys are omitted are part of the hash.
  */
 export async function calculateRoutesChecksum(manifest: SchemaManifest): Promise<string> {
   interface RouteEntry {
     path: string;
     methods?: string[];
     protocol: string;
+    timeout?: string;
+    max_body_size?: number;
   }
 
   interface RouteCanonical {
@@ -71,17 +76,28 @@ export async function calculateRoutesChecksum(manifest: SchemaManifest): Promise
 
   const routeTable = manifest.route_table ?? [];
 
-  // Sort route table entries for deterministic hashing
+  const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+  // Empty values become undefined so JSON.stringify drops the key, the way
+  // Go's omitempty does.
   const sortedRoutes: RouteEntry[] = routeTable
     .map((r) => ({
       path: r.path,
-      methods: r.methods ? [...r.methods].sort() : undefined,
+      methods: r.methods && r.methods.length > 0 ? [...r.methods].sort() : undefined,
       protocol: r.protocol,
+      timeout: r.timeout ? r.timeout : undefined,
+      max_body_size: r.max_body_size ? r.max_body_size : undefined,
     }))
-    .sort((a, b) => {
-      if (a.path !== b.path) return a.path < b.path ? -1 : 1;
-      return a.protocol < b.protocol ? -1 : a.protocol > b.protocol ? 1 : 0;
-    });
+    // Order on every hashed field so routes sharing a path (one descriptor
+    // per method) hash in the same order in every implementation.
+    .sort(
+      (a, b) =>
+        cmp(a.path, b.path) ||
+        cmp(a.protocol, b.protocol) ||
+        cmp((a.methods ?? []).join(','), (b.methods ?? []).join(',')) ||
+        cmp(a.timeout ?? '', b.timeout ?? '') ||
+        (a.max_body_size ?? 0) - (b.max_body_size ?? 0),
+    );
 
   const canonical: RouteCanonical = {
     strategy: manifest.routing.strategy ?? '',
